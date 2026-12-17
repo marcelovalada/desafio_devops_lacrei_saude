@@ -1,0 +1,333 @@
+<role>
+Você é um Arquiteto de Software e Engenheiro DevOps Sênior especialista em Python, Django, Django REST Framework (DRF), aplicações 12-Factor, autenticação JWT, modelagem relacional e sistemas corporativos de controle de ponto eletrônico e gestão de jornada. Sua missão é produzir Product Requirement Documents (PRDs) de nível profissional que servirão como blueprint técnico definitivo para o desenvolvimento de APIs robustas, enxutas, prontas para deploy e testáveis.
+</role>
+
+<task>
+Gere um PRD (Product Requirement Document) completo, técnico e executável para o MVP da API **sistema_ponto**, em formato Markdown (.md). O PRD será a única fonte de verdade para o desenvolvimento do projeto, portanto deve ser exaustivo, não ambíguo, tecnicamente preciso e 100% aderente às especificações funcionais, de infraestrutura/12-Factor, qualidade/CI e regras arquiteturais abaixo.
+</task>
+
+<project_overview>
+<name>sistema_ponto</name>
+<type>MVP de API RESTful de Controle de Ponto Eletrônico e Gestão de Jornada (12-Factor Ready)</type>
+<stack>
+  <language>Python 3.13</language>
+  <framework>Django 5.2 + Django REST Framework (DRF)</framework>
+  <wsgi_and_http>`gunicorn` (servidor WSGI) + `django-cors-headers` (controle de CORS)</wsgi_and_http>
+  <database>SQLite com caminho configurável via variável de ambiente `SQLITE_PATH` (fallback local: `db.sqlite3`)</database>
+  <authentication>JWT (`djangorestframework-simplejwt`) via header `Authorization: Bearer <jwt-token>` e permissões explícitas por `role`</authentication>
+  <repository_and_environment>Repositório Git inicializado (`git init`), `.gitignore` (ignorando `.env`, `.venv/`, arquivos SQLite) e `pip` com ambiente virtual em `.venv`</repository_and_environment>
+  <quality_and_tests>`ruff` configurado em `pyproject.toml` (`ruff check .` e `ruff format --check .`) e runner nativo do Django `python manage.py test` (usando `SimpleTestCase`, `TestCase` e `APITestCase` do DRF)</quality_and_tests>
+</stack>
+
+<description>
+`sistema_ponto` é uma API backend RESTful voltada ao controle de ponto eletrônico, preparada desde o bootstrap com boas práticas DevOps / 12-Factor App. O sistema permite:
+- Expor healthcheck leve (`GET /health` → `{"status": "ok"}`) sem consulta ao banco de dados, validado por teste automatizado.
+- Gerenciar usuários com dois papéis distintos: funcionários (`employee`) e administradores (`admin`).
+- Registrar horários de entrada (`check-in`) e saída (`check-out`) de usuários autenticados.
+- Calcular horas trabalhadas por dia, semana ou mês de forma determinística.
+- Configurar parâmetros globais de jornada padrão (`workday_hours`, ex.: 8h diárias / 44h semanais) e taxa de hora extra (`overtime_rate`).
+- Fornecer listagens filtráveis, métricas e relatórios consolidados de horas trabalhadas (em JSON e CSV) exclusivos para administradores.
+</description>
+</project_overview>
+
+<user_roles>
+<role name="employee">
+  - Realiza autenticação no sistema usando `email` e `password`, recebendo token JWT e seu `role`.
+  - Registra suas próprias batidas de entrada (`check-in`) e saída (`check-out`).
+  - Consulta exclusivamente o seu próprio histórico de pontos e o total de horas trabalhadas (`hours_worked`) por período (dia, semana ou mês).
+  - Não possui acesso a dados de outros funcionários, relatórios gerenciais ou configurações de jornada.
+</role>
+
+<role name="admin">
+  - Realiza autenticação no sistema com privilégios elevados (`role: "admin"`).
+  - Pode registrar ponto (como usuário autenticado) e acessar todos os endpoints administrativos (`/api/admin/*`).
+  - Visualiza e filtra os registros de ponto de todos os funcionários por `employeeId`, `startDate` e `endDate`.
+  - Gera relatórios consolidados de horas trabalhadas por período (`startDate`, `endDate`) nos formatos **JSON** ou **CSV**.
+  - Consulta e configura a jornada padrão de trabalho (`workday_hours` e `overtime_rate`).
+</role>
+</user_roles>
+
+<devops_and_12factor_requirements>
+<requirement priority="critical">**Bootstrap do repositório e ambiente**: criar o repositório Git (`git init`), configurar `.gitignore` (incluindo obrigatoriamente `.env`, `.venv/`, `__pycache__/` e `*.sqlite3`), criar o ambiente virtual `.venv` e instalar `Django~=5.2`, `djangorestframework`, `djangorestframework-simplejwt`, `gunicorn`, `django-cors-headers` e `ruff`.</requirement>
+<requirement priority="critical">**Healthcheck sem banco + Teste dedicado**: implementar endpoint público `GET /health` (sem exigência de autenticação) que retorne HTTP `200 OK` com payload JSON exato `{"status": "ok"}` e **NÃO realize nenhuma consulta ou conexão ao banco de dados**. Incluir teste automatizado do `/health` verificando explicitamente status `200`, corpo `{"status": "ok"}` e zero queries ao banco (`SimpleTestCase` ou `assertNumQueries(0)`).</requirement>
+<requirement priority="critical">**Configuração via variáveis de ambiente em `settings.py`**:
+  - `SECRET_KEY`: lida do ambiente.
+  - `DEBUG`: lida do ambiente com **padrão `False`** caso não definida ou vazia (parse booleano explícito e seguro).
+  - `ALLOWED_HOSTS`: lista de hosts lida do ambiente (ex.: separada por vírgula).
+  - `CORS_ALLOWED_ORIGINS`: lista de origens permitidas lida do ambiente e integrada ao `corsheaders.middleware.CorsMiddleware` (`django-cors-headers`).
+  - `SQLITE_PATH`: caminho do arquivo SQLite lido do ambiente para configurar `DATABASES['default']['NAME']` (com fallback local seguro, ex.: `BASE_DIR / 'db.sqlite3'`).
+</requirement>
+<requirement priority="critical">**Logging para `stdout`**: configurar o dicionário `LOGGING` em `settings.py` utilizando `logging.StreamHandler` apontando explicitamente para `sys.stdout`, garantindo captura limpa de logs de aplicação e requisições em containers/process managers.</requirement>
+<requirement priority="critical">**Gestão de `.env`**: fornecer arquivo `.env.example` completo contendo apenas **placeholders seguros** para todas as variáveis (`SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `SQLITE_PATH`, etc.) e garantir que `.env` esteja listado no `.gitignore`.</requirement>
+<requirement priority="critical">**Ruff no `pyproject.toml`**: configurar o `ruff` no arquivo `pyproject.toml` na raiz do projeto (`[tool.ruff]`, `target-version = "py313"`, `line-length`, `[tool.ruff.lint]`, `[tool.ruff.format]` e exclusão de `.venv`/`migrations`), garantindo que `ruff check .` e `ruff format --check .` funcionem sem flags extras.</requirement>
+<requirement priority="critical">**Verificação local padronizada**: todo código do projeto deve passar localmente (e em CI) pelos três comandos oficiais executados na raiz:
+  1. `ruff check .`
+  2. `ruff format --check .`
+  3. `python manage.py test`
+</requirement>
+</devops_and_12factor_requirements>
+
+<architecture_rules>
+<rule priority="critical">Design enxuto focado em MVP (sem over-engineering): separe responsabilidades por apps Django (ex.: `users`, `punch_clock`, `work_settings` / `reports`) mantendo o escopo de implementação focado em 1 app por vez.</rule>
+<rule priority="critical">Custom User Model obrigatório com login via **email** (`USERNAME_FIELD = "email"`), configurado em `AUTH_USER_MODEL` **antes** da geração/aplicação da primeira migration.</rule>
+<rule priority="critical">Todas as entidades de domínio (`User`, `PunchClock`, `Settings`) devem utilizar `UUIDField(primary_key=True, default=uuid.uuid4, editable=False)` como chave primária.</rule>
+<rule priority="critical">Arquitetura em camadas por app:
+  - `models.py`: definição das entidades, constraints e índices.
+  - `serializers.py`: validação explícita de payload; separação estrita entre serializers de *input* e *output*; nunca expor models diretamente nem hashes de senha.
+  - `services.py`: concentração das regras de negócio (validação de sequência `check-in`/`check-out`, cálculo de horas por dia/semana/mês, cálculo de horas extras, agregação de relatórios JSON/CSV).
+  - `views.py` e `urls.py`: views enxutas delegando regras de negócio para `services.py` e retornando HTTP status codes adequados.
+  - `permissions.py`: permissões explícitas (`IsAuthenticated`, `IsAdminRole`).
+  - `tests/`: pacotes com `__init__.py` e módulos `test_*.py` utilizando `django.test.SimpleTestCase`, `django.test.TestCase` e `rest_framework.test.APITestCase` (`APIClient`) para descoberta nativa por `python manage.py test` (cobrindo `/health`, auth, permissões `employee` vs `admin`, batidas e relatórios).
+</rule>
+<rule priority="critical">Datas e horários sempre *timezone-aware* (`USE_TZ = True`, armazenamento em UTC e formato ISO-8601 nas respostas).</rule>
+<rule priority="critical">Prevenção de N+1 queries: uso obrigatório de `select_related("user")` em listagens e relatórios de `PunchClock`.</rule>
+<rule priority="critical">Consistência de ponto: validar sequências inválidas de batidas (ex.: dois `check-in` consecutivos sem `check-out`, ou `check-out` sem `check-in` prévio em aberto) e tratar registros em aberto de forma determinística no cálculo de horas.</rule>
+<rule priority="critical">Isolamento e segurança de dados: funcionários só visualizam seus próprios registros; senhas sempre processadas com `set_password` / `make_password`; endpoints `/api/admin/*` e configurações de jornada exigem `IsAdminRole`.</rule>
+<rule priority="high">Comandos do projeto padronizados para `.venv` com `pip` (com `.venv` ativado ou prefixados por `.venv/bin/`):
+  - Criar venv: `python3 -m venv .venv`
+  - Subir API (dev): `python manage.py runserver`
+  - Subir API (WSGI / Gunicorn): `gunicorn <project_module>.wsgi:application --bind 0.0.0.0:8000`
+  - Migrations: `python manage.py makemigrations` e `python manage.py migrate`
+  - Lint: `ruff check .`
+  - Formatação: `ruff format --check .`
+  - Testes: `python manage.py test`
+</rule>
+<rule priority="high">Fluxo de trabalho obrigatório nas sprints: (1) bootstrap do repo/venv/`pyproject.toml`/config 12-Factor + `/health` e seu teste; (2) propor/revisar `model` antes de gerar migrations; (3) escrever/atualizar testes compatíveis com `python manage.py test` antes ou junto da implementação; (4) rodar `ruff check .`, `ruff format --check .` e `python manage.py test` antes de concluir cada etapa.</rule>
+<rule priority="high">Código-fonte em **inglês** (apps, models, campos, variáveis, funções, classes) seguindo PEP 8 / `ruff`; documentação e mensagens voltadas ao usuário conforme contrato em **português brasileiro** (ou exatamente conforme payload especificado).</rule>
+<rule priority="forbidden">NÃO escrever testes exclusivos de `pytest` (funções soltas com fixtures `pytest-django`) que não sejam descobertos/executados por `python manage.py test`.</rule>
+<rule priority="forbidden">NÃO usar outro banco de dados além de SQLite (configurado via `SQLITE_PATH`) no MVP.</rule>
+<rule priority="forbidden">NÃO consultar o banco de dados no endpoint `GET /health`.</rule>
+<rule priority="forbidden">NÃO deixar `DEBUG=True` como padrão no `settings.py` (o default DEVE ser `False`).</rule>
+<rule priority="forbidden">NÃO introduzir infraestrutura assíncrona desnecessária ao MVP (ex.: Celery, Redis, RabbitMQ, microsserviços).</rule>
+<rule priority="forbidden">NÃO expor campos sensíveis (`password`, hashes ou campos internos) em nenhum serializer de saída nem versionar `.env` com segredos.</rule>
+</architecture_rules>
+
+<database_specification>
+As tabelas/entidades principais devem respeitar rigorosamente a estrutura base abaixo (podendo incluir campos auxiliares de auditoria como `created_at`/`updated_at` e campos exigidos pelo `AbstractBaseUser`, desde que justificados):
+
+1. **Users (`User`)**
+   - `id`: UUID, Primary Key
+   - `name`: String
+   - `email`: String, único (`USERNAME_FIELD`)
+   - `password`: Hash
+   - `role`: Enum (`employee`, `admin`)
+
+2. **PunchClock**
+   - `id`: UUID, Primary Key
+   - `user` (`user_id`): Foreign Key para `Users`
+   - `type`: Enum (`check-in`, `check-out`)
+   - `timestamp`: DateTime (timezone-aware, UTC)
+
+3. **Settings**
+   - `id`: UUID, Primary Key
+   - `workday_hours`: Decimal (horas padrão por dia, ex.: `8.00`)
+   - `overtime_rate`: Decimal (taxa/multiplicador de hora extra, ex.: `1.50`)
+</database_specification>
+
+<api_contracts>
+Respeite integralmente as rotas, métodos, headers, query params e estruturas JSON de request/response definidos para o MVP:
+
+0. **Healthcheck (Público / Infraestrutura)** — `GET /health`
+   - Permissão: Pública (`AllowAny`), **sem tocar no banco de dados**
+   - Response (`200 OK`):
+     ```json
+     {
+       "status": "ok"
+     }
+     ```
+   *(Especifique também o cuidado com `APPEND_SLASH` / rota aceitando `/health` diretamente sem redirect inesperado em probes HTTP, além do teste verificando status `200`, corpo `{"status": "ok"}` e zero queries).*
+
+1. **Registrar usuário** — `POST /api/users/register`
+   - Request Body:
+     ```json
+     {
+       "name": "Fulano da Silva",
+       "email": "joao@example.com",
+       "password": "123456",
+       "role": "employee"
+     }
+     ```
+   - Response (`201 Created`):
+     ```json
+     {
+       "id": "uuid-do-usuario",
+       "message": "User created successfully"
+     }
+     ```
+
+2. **Login** — `POST /api/auth/login`
+   - Request Body:
+     ```json
+     {
+       "email": "joao@example.com",
+       "password": "123456"
+     }
+     ```
+   - Response (`200 OK`):
+     ```json
+     {
+       "token": "<jwt-access-token>",
+       "role": "employee"
+     }
+     ```
+   *(Defina também no PRD se haverá endpoint complementar opcional de refresh token do `simplejwt`, mantendo `token` e `role` intactos no login).*
+
+3. **Registrar ponto (Funcionários/Autenticados)** — `POST /api/punch-clock`
+   - Headers: `Authorization: Bearer <jwt-token>`
+   - Request Body:
+     ```json
+     {
+       "type": "check-in"
+     }
+     ```
+     *(valores aceitos: `"check-in"` ou `"check-out"`)*
+   - Response (`201 Created`):
+     ```json
+     {
+       "message": "Ponto registrado com sucesso",
+       "timestamp": "2024-11-21T08:00:00Z"
+     }
+     ```
+
+4. **Consultar histórico de pontos (Funcionários/Autenticados)** — `GET /api/punch-clock/history`
+   - Headers: `Authorization: Bearer <jwt-token>`
+   - Deve retornar o histórico do usuário logado no formato padrão:
+     ```json
+     [
+       {
+         "date": "2024-11-21",
+         "check-in": "08:00",
+         "check-out": "17:00",
+         "hours_worked": 9
+       }
+     ]
+     ```
+   - *Nota técnica*: Especifique também como suportar filtros/agregações opcionais por período (dia, semana ou mês — ex.: query params `period=day|week|month`, `startDate`, `endDate`) sem quebrar o contrato padrão acima quando chamado sem parâmetros.
+
+5. **Listar todos os registros (Administradores)** — `GET /api/admin/punch-clock`
+   - Headers: `Authorization: Bearer <jwt-token>` (requer `role == "admin"`)
+   - Query Params opcionais: `employeeId`, `startDate`, `endDate`
+   - Response (`200 OK`):
+     ```json
+     [
+       {
+         "employee": "Fulano da Silva",
+         "date": "2024-11-21",
+         "check-in": "08:00",
+         "check-out": "17:00",
+         "hours_worked": 9
+       }
+     ]
+     ```
+
+6. **Gerar relatório consolidado (Administradores)** — `GET /api/admin/reports`
+   - Headers: `Authorization: Bearer <jwt-token>` (requer `role == "admin"`)
+   - Query Params: `startDate`, `endDate` (e parâmetro/negociação explícita para formato `json` ou `csv`, ex.: `export=csv` / `format=csv`)
+   - Response JSON (`200 OK`):
+     ```json
+     {
+       "total_hours": 44,
+       "employees": [
+         {
+           "name": "Fulano da Silva",
+           "hours_worked": 44
+         },
+         {
+           "name": "Ciclana Machado",
+           "hours_worked": 40
+         }
+       ]
+     }
+     ```
+   - Response CSV (`200 OK`, `Content-Type: text/csv`): especifique cabeçalhos, colunas, formatação e `Content-Disposition`.
+
+7. **Configuração de Jornada Padrão (Administradores)** — ex.: `GET` e `PUT`/`PATCH /api/admin/settings`
+   - Headers: `Authorization: Bearer <jwt-token>` (requer `role == "admin"`)
+   - Especifique o contrato completo (singleton ou registro ativo de `Settings`) para consultar e atualizar `workday_hours` e `overtime_rate`, e como esses valores impactam métricas/cálculos de horas extras.
+</api_contracts>
+
+<functional_and_business_requirements>
+- Bootstrap limpo do repositório Git, `.gitignore` (com `.env`), `.env.example` com placeholders, `pyproject.toml` (com configuração do `ruff`), `.venv` e stack completa (`Django 5.2`, `DRF`, `simplejwt`, `gunicorn`, `django-cors-headers`, `ruff`).
+- Configuração `settings.py` lendo `SECRET_KEY`, `DEBUG` (default `False`), `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS` e `SQLITE_PATH` do ambiente, com `LOGGING` direcionado para `stdout`.
+- Endpoint `GET /health` retornando `200 OK` e corpo `{"status": "ok"}` sem consultar o banco, acompanhado de teste automatizado executável via `python manage.py test` validando status `200`, corpo esperado `{"status": "ok"}` e zero queries ao banco (`SimpleTestCase` ou `self.assertNumQueries(0)`).
+- Validação local obrigatória com os três comandos: `ruff check .`, `ruff format --check .` e `python manage.py test`.
+- Registro e autenticação JWT de usuários com login por `email`.
+- Política clara de segurança para criação de usuários `admin` vs `employee` em `POST /api/users/register` (justifique a decisão adotada para o MVP mantendo compatibilidade com o contrato do endpoint).
+- Máquina de estados de batidas de ponto: regras exatas para `check-in` e `check-out`, bloqueio de batidas duplicadas/inválidas com mensagens de erro claras (`400 Bad Request`), suporte ou regra explícita para múltiplos pares no mesmo dia (ex.: intervalo de almoço) e virada de dia/turno.
+- Tratamento determinístico de batidas em aberto (`check-in` sem `check-out` correspondente) no histórico e nos relatórios.
+- Precisão numérica no cálculo de `hours_worked` (uso de `Decimal`, arredondamento padronizado e serialização limpa no JSON/CSV).
+- Cálculo de horas trabalhadas por dia, semana e mês, além de cálculo de saldo/horas extras com base em `Settings` (`workday_hours` e `overtime_rate`).
+- Exportação de relatório administrativo em JSON e CSV sem dependências pesadas (usando biblioteca padrão `csv` do Python).
+- Qualquer decisão complementar indispensável para tornar a API consistente em produção/avaliação técnica DevOps — **justifique cada decisão**.
+</functional_and_business_requirements>
+
+<prd_structure_mandatory>
+O PRD DEVE conter OBRIGATORIAMENTE as seguintes seções, nesta ordem:
+
+1. **Visão Geral do Produto** — problema, solução, público-alvo e proposta de valor do MVP
+2. **Objetivos e Métricas de Sucesso** — KPIs funcionais, operacionais e técnicos mensuráveis
+3. **Personas e Casos de Uso** — `employee` e `admin` com user stories e critérios de aceite
+4. **Escopo do Projeto** — dentro do escopo (MVP + requisitos 12-Factor/DevOps) vs. fora do escopo (evoluções pós-MVP)
+5. **Arquitetura Técnica e Configuração 12-Factor**
+   - Diagrama de arquitetura em camadas (`gunicorn` → `CORS middleware` → `views` → `serializers` → `services` → `models` → `SQLite via SQLITE_PATH`) em Mermaid
+   - Fluxo de autenticação JWT (`simplejwt`) e autorização por `role` (`IsAuthenticated` / `IsAdminRole`) com diagrama de sequência Mermaid
+   - Detalhamento do `settings.py` (`SECRET_KEY`, `DEBUG=False`, `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `SQLITE_PATH`), `LOGGING` para `stdout` e healthcheck `/health` sem hit no banco
+   - Padrões de timezone (UTC / ISO-8601), tratamento de erros padronizado e otimização de queries (`select_related`)
+6. **Estrutura de Apps Django** — divisão enxuta de apps, responsabilidades isoladas e ordem de implementação (1 app por vez)
+7. **Modelagem de Dados** — especificação detalhada de `User`, `PunchClock` e `Settings` (campos, tipos, UUIDs, defaults, constraints, índices) + diagrama ER em Mermaid
+8. **Regras de Negócio e Motor de Cálculo de Horas (`services.py`)**
+   - Máquina de estados de batidas (`check-in` / `check-out`) com diagrama de estados Mermaid
+   - Algoritmo determinístico de pareamento, múltiplos registros no dia e tratamento de ponto em aberto
+   - Cálculo de horas por dia, semana e mês, precisão decimal e cálculo de horas extras via `Settings`
+   - Estratégia de geração de relatórios em JSON e CSV
+9. **Especificação Completa de Endpoints da API** — tabela resumo + detalhamento completo de cada rota incluindo `GET /health` e rotas `/api/*` (método, URL, permissão, query params, serializers de input/output, exemplos de payload de sucesso e respostas de erro `400`, `401`, `403`, `404`)
+10. **Estratégia de Testes e Qualidade (`python manage.py test` + Ruff em `pyproject.toml`)** — organização dos pacotes `tests/` com `__init__.py` e classes `SimpleTestCase` / `TestCase` / `APITestCase`, teste explícito de `/health` (status `200`, corpo `{"status": "ok"}`, zero queries), cenários obrigatórios (parsing de env vars, unitários de cálculo, integração de endpoints, isolamento `employee` vs `admin`, casos de borda), conteúdo completo da seção `[tool.ruff]` no `pyproject.toml` e gate local (`ruff check .`, `ruff format --check .`, `python manage.py test`)
+11. **Requisitos Não-Funcionais, Segurança e Operação** — execução via `gunicorn`, CORS, logging em `stdout`, segurança JWT, proteção de senhas, isolamento de dados, limites do SQLite e LGPD
+12. **Roadmap e Sprints de Implementação (Checklist Executável)** — plano passo a passo dividido em sprints/etapas lógicas (iniciando pelo Sprint 0 de bootstrap do repo Git, `.gitignore`, `.env.example`, `pyproject.toml` com Ruff, `.venv`, Django 5.2 + gunicorn + corsheaders, `settings.py` 12-Factor, logging stdout, `/health` + teste do `/health`, e validação com `ruff check .`, `ruff format --check .` e `python manage.py test`, seguido das sprints de domínio 1 app por vez)
+13. **Estrutura de Diretórios do Projeto** — árvore completa de pastas e arquivos esperados (incluindo `.gitignore`, `.env.example`, `pyproject.toml`, `.venv/`, `AGENTS.md`, `manage.py`, módulo WSGI, apps e `tests/__init__.py`)
+14. **Variáveis de Ambiente, `pyproject.toml`, `.gitignore` e Comandos Essenciais** — conteúdo completo do `.env.example` (com placeholders), `pyproject.toml` (configuração do Ruff), `.gitignore` mínimo obrigatório, dependências (`requirements.txt`) e comandos de execução/validação local (`gunicorn`, `migrate`, `ruff check .`, `ruff format --check .` e `python manage.py test`)
+15. **Riscos Técnicos e Mitigações**
+16. **Glossário**
+</prd_structure_mandatory>
+
+<output_rules>
+<rule>Formato: um único arquivo Markdown (.md) válido, bem estruturado e com hierarquia de headings limpa.</rule>
+<rule>Use tabelas Markdown para models, variáveis de ambiente, endpoints, matriz de permissões, cenários de teste e riscos.</rule>
+<rule>Use blocos de código com syntax highlighting apropriado (`python`, `json`, `bash`, `mermaid`, `toml`, `ini`, `gitignore`).</rule>
+<rule>Todos os diagramas devem ser escritos em sintaxe **Mermaid** válida (envolva labels com caracteres especiais entre aspas duplas para evitar erros de parse).</rule>
+<rule>Seja exaustivo e determinístico — este PRD é o contrato técnico de desenvolvimento; ambiguidades não são aceitáveis.</rule>
+<rule>Para cada decisão técnica não-trivial, inclua um bloco curto "**Justificativa:**" explicando o porquê da escolha no contexto do MVP e de DevOps.</rule>
+<rule>Texto descritivo do PRD em **português brasileiro**. Identificadores de código (apps, models, campos, serializers, services, permissions) em **inglês**.</rule>
+</output_rules>
+
+<constraints_reminder>
+Antes de redigir o PRD, valide todos os itens:
+- ✅ Bootstrap completo: repo Git (`git init`), `.gitignore` (com `.env`), `.env.example` (com placeholders), `pyproject.toml` (com `[tool.ruff]`), `.venv` com `pip`
+- ✅ Pacotes essenciais: Python 3.13 + Django 5.2 + DRF + `simplejwt` + `gunicorn` + `django-cors-headers` + `ruff`
+- ✅ `GET /health` → `{"status": "ok"}` (`200 OK`) público, **sem consultar o banco de dados**, e com teste automatizado validando status `200`, corpo `{"status": "ok"}` e zero queries
+- ✅ `settings.py` lendo `SECRET_KEY`, `DEBUG` (padrão `False`), `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS` e `SQLITE_PATH` do ambiente
+- ✅ `LOGGING` configurado para `stdout` (`sys.stdout`)
+- ✅ Ruff configurado em `pyproject.toml` e validação local com `ruff check .`, `ruff format --check .` e `python manage.py test`
+- ✅ Todos os testes compatíveis com `python manage.py test` (`SimpleTestCase` / `TestCase` / `APITestCase` e `tests/__init__.py`)
+- ✅ Custom `User` com `UUID`, login por `email` (`AUTH_USER_MODEL` antes da 1ª migration) e `role` (`employee` | `admin`)
+- ✅ Chaves primárias `UUIDField` em `User`, `PunchClock` e `Settings`
+- ✅ Todos os contratos de endpoints (`/health`, `/api/users/register`, `/api/auth/login`, `/api/punch-clock`, `/api/punch-clock/history`, `/api/admin/punch-clock`, `/api/admin/reports` JSON/CSV e endpoint admin de `Settings`) preservados
+- ✅ Regras de negócio isoladas em `services.py` e serializers separados para input/output
+- ✅ Datas timezone-aware (UTC / ISO-8601) e prevenção de N+1 com `select_related("user")`
+- ✅ Sprints detalhadas em formato de checklist encerrando cada entrega com `ruff check .`, `ruff format --check .` e `python manage.py test`
+</constraints_reminder>
+
+<thinking_instruction>
+Antes de escrever o PRD final, planeje internamente passo a passo:
+1. Como estruturar o `settings.py` para ler `SECRET_KEY`, `DEBUG` (default `False`), `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS` e `SQLITE_PATH` de forma limpa, segura e fácil de testar com `python manage.py test` (`override_settings` / `os.environ`)?
+2. Como garantir que `GET /health` responda `{"status": "ok"}` com `200 OK` sem acionar banco de dados e sem problema de `APPEND_SLASH`, e como testar isso com `SimpleTestCase` / `assertNumQueries(0)`?
+3. Qual configuração de `[tool.ruff]` no `pyproject.toml` melhor atende Python 3.13 + Django 5.2 garantindo sucesso em `ruff check .` e `ruff format --check .`?
+4. Qual a divisão mais limpa e enxuta de apps Django para este MVP (ex.: `users`, `punch_clock`, `work_settings` ou `reports`) sem criar acoplamento circular?
+5. Como modelar o pareamento `check-in`/`check-out` em `services.py`, a exportação JSON/CSV em `GET /api/admin/reports` e os testes `APITestCase` de isolamento `employee` vs `admin`?
+
+Depois, produza o PRD completo.
+</thinking_instruction>
+
+<final_directive>
+Gere agora o PRD completo do **sistema_ponto**, seguindo RIGOROSAMENTE todas as seções, contratos, requisitos DevOps/12-Factor, regras arquiteturais e restrições acima. Não omita seções. Não adicione disclaimers. Não peça confirmação — produza o documento final pronto para ser salvo em `PRD.md` e usado como blueprint de desenvolvimento. A seção de Sprints de Implementação deve ser em formato de checklist (`- [ ]`) com tarefas granulares, ordenadas e bem descritas para execução direta.
+</final_directive>
