@@ -1,12 +1,13 @@
 import os
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.conf import settings as django_settings
 from django.test import SimpleTestCase
 
-from config.settings import get_sqlite_path, parse_bool_env, parse_csv_env
+from config.settings import get_sqlite_path, load_dotenv_file, parse_bool_env, parse_csv_env
 
 
 class SettingsConfigTests(SimpleTestCase):
@@ -73,3 +74,27 @@ class SettingsConfigTests(SimpleTestCase):
         cors_idx = django_settings.MIDDLEWARE.index("corsheaders.middleware.CorsMiddleware")
         common_idx = django_settings.MIDDLEWARE.index("django.middleware.common.CommonMiddleware")
         self.assertLess(cors_idx, common_idx)
+
+    def test_load_dotenv_file_loads_values_without_overwriting_existing_env(self):
+        with TemporaryDirectory() as tmpdir:
+            env_file = Path(tmpdir) / ".env"
+            env_file.write_text(
+                "# comentario\n"
+                "SECRET_KEY='from-dotenv'\n"
+                'DEBUG="True"\n'
+                "export ALLOWED_HOSTS=localhost,127.0.0.1\n"
+                "INVALID_LINE\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"SECRET_KEY": "from-shell"}, clear=True):
+                load_dotenv_file(env_file)
+                self.assertEqual(os.environ["SECRET_KEY"], "from-shell")
+                self.assertEqual(os.environ["DEBUG"], "True")
+                self.assertEqual(os.environ["ALLOWED_HOSTS"], "localhost,127.0.0.1")
+
+    def test_load_dotenv_file_ignores_missing_file(self):
+        with TemporaryDirectory() as tmpdir:
+            missing_file = Path(tmpdir) / ".env"
+            with patch.dict(os.environ, {}, clear=True):
+                load_dotenv_file(missing_file)
+                self.assertEqual(os.environ, {})
