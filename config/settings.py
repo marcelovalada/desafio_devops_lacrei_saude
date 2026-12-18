@@ -54,6 +54,41 @@ def get_sqlite_path(base_dir: Path = BASE_DIR) -> Path:
     return Path(raw) if raw else base_dir / "db.sqlite3"
 
 
+def parse_int_env(name: str, default: int = 0) -> int:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError as exc:
+        raise ImproperlyConfigured(f"A variável de ambiente {name} deve ser um inteiro.") from exc
+
+
+def build_https_settings(debug: bool) -> dict:
+    """Configurações de HTTPS/TLS controladas por ambiente.
+
+    O TLS termina no proxy/ALB; o Django confia em X-Forwarded-Proto apenas quando
+    USE_X_FORWARDED_PROTO=True (nunca habilite sem um proxy que sobrescreva o header).
+    """
+    use_forwarded_proto = parse_bool_env("USE_X_FORWARDED_PROTO", default=False)
+    hsts_seconds = parse_int_env("SECURE_HSTS_SECONDS", default=0)
+    return {
+        "SECURE_PROXY_SSL_HEADER": (
+            ("HTTP_X_FORWARDED_PROTO", "https") if use_forwarded_proto else None
+        ),
+        "SECURE_SSL_REDIRECT": parse_bool_env("SECURE_SSL_REDIRECT", default=False),
+        # Healthchecks do Docker/ALB chegam via HTTP interno e não devem ser redirecionados.
+        "SECURE_REDIRECT_EXEMPT": [r"^health$"],
+        "SESSION_COOKIE_SECURE": parse_bool_env("SESSION_COOKIE_SECURE", default=not debug),
+        "CSRF_COOKIE_SECURE": parse_bool_env("CSRF_COOKIE_SECURE", default=not debug),
+        "SECURE_HSTS_SECONDS": hsts_seconds,
+        "SECURE_HSTS_INCLUDE_SUBDOMAINS": hsts_seconds > 0
+        and parse_bool_env("SECURE_HSTS_INCLUDE_SUBDOMAINS", default=True),
+        "SECURE_HSTS_PRELOAD": hsts_seconds > 0
+        and parse_bool_env("SECURE_HSTS_PRELOAD", default=False),
+    }
+
+
 DEBUG = parse_bool_env("DEBUG", default=False)
 
 SECRET_KEY = os.environ.get("SECRET_KEY", "").strip()
@@ -71,6 +106,18 @@ ALLOWED_HOSTS = parse_csv_env(
 )
 
 CORS_ALLOWED_ORIGINS = parse_csv_env("CORS_ALLOWED_ORIGINS", default=[])
+
+_https = build_https_settings(DEBUG)
+SECURE_PROXY_SSL_HEADER = _https["SECURE_PROXY_SSL_HEADER"]
+SECURE_SSL_REDIRECT = _https["SECURE_SSL_REDIRECT"]
+SECURE_REDIRECT_EXEMPT = _https["SECURE_REDIRECT_EXEMPT"]
+SESSION_COOKIE_SECURE = _https["SESSION_COOKIE_SECURE"]
+CSRF_COOKIE_SECURE = _https["CSRF_COOKIE_SECURE"]
+SECURE_HSTS_SECONDS = _https["SECURE_HSTS_SECONDS"]
+SECURE_HSTS_INCLUDE_SUBDOMAINS = _https["SECURE_HSTS_INCLUDE_SUBDOMAINS"]
+SECURE_HSTS_PRELOAD = _https["SECURE_HSTS_PRELOAD"]
+SECURE_CONTENT_TYPE_NOSNIFF = True
+X_FRAME_OPTIONS = "DENY"
 
 INSTALLED_APPS = [
     "django.contrib.admin",

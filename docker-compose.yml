@@ -1,6 +1,8 @@
 services:
   api:
     build: .
+    # Imagem imutável por SHA (rollback: IMAGE_TAG=<sha> docker compose up -d --no-build)
+    image: ${DOCKERHUB_USERNAME:-local}/sistema-ponto:${IMAGE_TAG:-dev}
 
     container_name: sistema-ponto-api
 

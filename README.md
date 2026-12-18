@@ -32,7 +32,7 @@ Este repositório foi desenvolvido para o **Desafio Técnico de Analista DevOps 
 
 | Critério do Desafio | Status | Evidência no Repositório |
 |---|---|---|
-| API Django (Python 3.13 + Django 5) com `/health` | ✅ Implementado | [`config/views.py`](config/views.py), [`config/settings.py`](config/settings.py) + 46 testes automatizados |
+| API Django (Python 3.13 + Django 5) com `/health` | ✅ Implementado | [`config/views.py`](config/views.py), [`config/settings.py`](config/settings.py) + 52 testes automatizados |
 | Containerização (Dockerfile + `.dockerignore`, imagem enxuta e não-root) | ✅ Implementado | [`Dockerfile`](Dockerfile), [`.dockerignore`](.dockerignore), [`entrypoint.sh`](entrypoint.sh), [`docker-compose.yml`](docker-compose.yml) |
 | Pipeline CI/CD no GitHub Actions (Ruff, testes, build Docker) | ✅ Implementado | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (+ Gitleaks, `pip-audit`, Trivy e push por SHA) |
 | Segurança (`.env` fora do Git, Secrets, CORS, HTTPS/TLS, menor privilégio/IAM) | ✅ Implementado + Arquitetado | [`.gitignore`](.gitignore), [`.env.example`](.env.example), CORS via env, `permissions: contents: read`, [Seção 7](#7-checklist-de-segurança-aplicado) |
@@ -77,7 +77,8 @@ A API **`sistema_ponto`** gerencia usuários (`employee` e `admin`), autenticaç
 ├── docker-compose.yml         # Orquestração local com volume persistente para SQLite
 ├── entrypoint.sh              # Migrations idempotentes + exec Gunicorn (PID 1)
 ├── pyproject.toml             # Configuração centralizada do Ruff (lint e formatação)
-├── requirements.txt           # Dependências Python fixadas por faixa segura
+├── requirements.txt           # Dependências de runtime (as únicas que entram na imagem)
+├── requirements-dev.txt       # Dependências de desenvolvimento/CI (Ruff) — fora da imagem
 └── .env.example               # Template de variáveis de ambiente (apenas placeholders)
 ```
 
@@ -109,6 +110,10 @@ Cole o valor gerado na chave `SECRET_KEY` dentro do seu `.env` (o arquivo `.env`
 | `CORS_ALLOWED_ORIGINS` | Não | `[]` | Lista CSV de origens permitidas pelo `django-cors-headers` |
 | `SQLITE_PATH` | Não | `./db.sqlite3` | Caminho do arquivo SQLite (no Docker: `/app/data/db.sqlite3`) |
 | `LOG_LEVEL` | Não | `INFO` | Nível dos logs emitidos em `stdout` (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+| `USE_X_FORWARDED_PROTO` | Não | `False` | Confia no header `X-Forwarded-Proto` do ALB/proxy TLS (`SECURE_PROXY_SSL_HEADER`). Só habilite atrás de um proxy que sobrescreva o header |
+| `SECURE_SSL_REDIRECT` | Não | `False` | Redireciona HTTP → HTTPS (`301`); `/health` é isento para as sondas internas |
+| `SECURE_HSTS_SECONDS` | Não | `0` | Ativa HSTS (produção: `31536000`); inclui subdomínios quando > 0 |
+| `SESSION_COOKIE_SECURE` / `CSRF_COOKIE_SECURE` | Não | `True` se `DEBUG=False` | Cookies enviados apenas por HTTPS |
 
 ---
 
@@ -181,9 +186,9 @@ docker run --rm -p 8000:8000 \
 python3 -m venv .venv
 source .venv/bin/activate
 
-# 2. Instalar dependências
+# 2. Instalar dependências (runtime + Ruff para lint/formatação)
 pip install --upgrade pip
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 # 3. Aplicar migrations
 python manage.py migrate
@@ -216,7 +221,8 @@ A containerização foi desenhada priorizando **imagem enxuta, reprodutibilidade
 - **Execução como usuário não-root**: criação do usuário de sistema `appuser` sem shell (`/usr/sbin/nologin`), cópia de arquivos com `--chown=appuser:appuser` e preparação prévia de `/app/data` com permissão de escrita para o volume do banco.
 - **Healthcheck nativo sem dependências extras**: `HEALTHCHECK` definido diretamente no `Dockerfile` consultando `http://127.0.0.1:8000/health` via `urllib.request` do próprio Python (sem necessidade de instalar `curl` ou `wget`).
 - **Shutdown gracioso (PID 1)**: `ENTRYPOINT ["/app/entrypoint.sh"]` em formato EXEC + `exec gunicorn ...` no `entrypoint.sh`, garantindo que o Gunicorn receba sinais `SIGTERM` diretamente do Docker/orquestrador.
-- **Proteção no contexto de build (`.dockerignore`)**: bloqueia explicitamente `.env`, `.venv/`, `*.sqlite3`, `.git/`, `.github/`, caches e arquivos de documentação, evitando vazamento de credenciais dentro de camadas da imagem.
+- **Imagem só com dependências de runtime**: o `Dockerfile` instala apenas `requirements.txt`; ferramentas de desenvolvimento (Ruff) ficam em `requirements-dev.txt`, que nem entra no contexto de build.
+- **Proteção no contexto de build (`.dockerignore`)**: bloqueia explicitamente `.env` e qualquer variante `.env.*` (ex.: `.env.prod`), `.venv/`, `*.sqlite3`, `.git/`, `.github/`, caches e arquivos de documentação, evitando vazamento de credenciais dentro de camadas da imagem.
 
 ---
 
@@ -239,9 +245,9 @@ flowchart TD
 
     subgraph J2["Job 2: test (Testes Automatizados)"]
         direction TB
-        T1["Injeção de GitHub Secrets (TEST_*)"] --> T2["Python 3.13 + cache de pip"]
+        T1["Config não sensível versionada + SECRET_KEY efêmera mascarada"] --> T2["Python 3.13 + cache de pip"]
         T2 --> T3["python manage.py check"]
-        T3 --> T4["python manage.py test --verbosity=2 (46 testes)"]
+        T3 --> T4["python manage.py test --verbosity=2 (52 testes)"]
     end
 
     J2 -->|"needs: test"| J3
@@ -259,22 +265,20 @@ flowchart TD
 
 - **Princípio do menor privilégio**: `permissions: contents: read` declarado no topo do workflow restringe o `GITHUB_TOKEN` apenas à leitura do código.
 - **Controle de concorrência**: `concurrency` cancela automaticamente execuções antigas em Pull Requests (`cancel-in-progress: true`), mas **nunca** cancela builds em andamento na `main`.
-- **Supply-chain e reprodutibilidade**: todas as Actions estão fixadas por versão explícita (`@v6`, `@v3`, `@v1.1.0`, `@v0.36.0`, `@v4`, `@v7`) — nunca `@main` ou `@latest`.
+- **Supply-chain e reprodutibilidade**: todas as Actions estão fixadas por versão explícita (`@v6`, `@v3`, `@v1.1.0`, `@v0.36.0`, `@v4`, `@v7`) — nunca `@main` ou `@latest`. Como tags podem ser movidas, o próximo passo é fixá-las por commit SHA (ver [10.3](#103-melhorias-futuras-propostas)).
+- **SECRET_KEY efêmera nos testes**: o job `test` gera uma chave aleatória por execução (`secrets.token_urlsafe(50)`), mascarada com `::add-mask::`. Nenhuma chave de teste fica armazenada e a suíte roda também em PRs de forks (que não recebem GitHub Secrets).
 - **Gate de segurança antes do push**: a imagem é construída localmente (`load: true, push: false`), escaneada pelo **Trivy** (`exit-code: "1"` para `CRITICAL` e `HIGH` corrigíveis) e **somente a mesma imagem aprovada** recebe tag e push.
 - **Tag imutável por SHA do commit**: imagens são publicadas como `<user>/sistema-ponto:<github.sha>`, garantindo rastreabilidade 1:1 entre imagem e commit Git e viabilizando rollbacks determinísticos (sem depender de `:latest`).
 - **Prevenção de script injection**: variáveis de contexto do GitHub são passadas via `env:` nos steps `run:`, em vez de interpolação direta no shell.
 
 ### GitHub Secrets utilizados
 
+Critério adotado: **só é secret o que é sigiloso**. Configuração não sensível do job `test` (`DEBUG=False`, `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `SQLITE_PATH`) fica versionada no próprio workflow, auditável em code review. A `SECRET_KEY` de teste é gerada a cada execução.
+
 Configurados em `Settings → Secrets and variables → Actions`:
 
 | Secret | Utilização no Workflow |
 |---|---|
-| `TEST_SECRET_KEY` | `SECRET_KEY` do Django durante o job `test` (>= 32 bytes) |
-| `TEST_DEBUG` | Flag `DEBUG` nos testes (`False`, espelhando produção) |
-| `TEST_ALLOWED_HOSTS` | Hosts permitidos durante a execução da suíte de testes |
-| `TEST_CORS_ALLOWED_ORIGINS` | Origens CORS usadas nos testes |
-| `TEST_SQLITE_PATH` | Caminho isolado do banco SQLite temporário nos testes |
 | `DOCKERHUB_USERNAME` | Usuário/namespace para publicação no Docker Hub |
 | `DOCKERHUB_TOKEN` | Personal Access Token (PAT) dedicado para autenticação no Docker Hub |
 
@@ -288,7 +292,7 @@ Configurados em `Settings → Secrets and variables → Actions`:
   - O `entrypoint.sh` inicia o Gunicorn com `--access-logfile - --error-logfile -`, centralizando logs de acesso e erro no stream padrão do container (`docker compose logs -f api`).
   - Em nuvem (AWS ECS), o driver `awslogs` encaminha esses streams diretamente para o **Amazon CloudWatch Logs** com retenção configurável e mascaramento de dados sensíveis.
 - **Logs do pipeline (GitHub Actions)**:
-  - Cada job registra logs auditáveis por etapa: saída do Gitleaks, Ruff, `pip-audit`, execução individual dos 46 testes (`--verbosity=2`) e relatório tabular do Trivy.
+  - Cada job registra logs auditáveis por etapa: saída do Gitleaks, Ruff, `pip-audit`, execução individual dos 52 testes (`--verbosity=2`) e relatório tabular do Trivy.
   - Valores de `secrets.*` são mascarados automaticamente (`***`) pelo GitHub Actions.
 - **Healthcheck (`GET /health`)**:
   - Endpoint público que responde `200 OK` com `{"status": "ok"}` **sem consultar o banco de dados** (validado por teste automatizado com `assertNumQueries(0)`), servindo como sonda de liveness/readiness tanto para o `HEALTHCHECK` do Docker quanto para o Target Group de um Load Balancer.
@@ -306,11 +310,12 @@ Como a Lacrei Saúde lida com dados sensíveis sob a **LGPD**, o projeto adota d
 - [x] **HTTPS/TLS obrigatório (arquitetura de produção)**:
   - Terminação **TLS 1.2+/1.3** no Application Load Balancer (ALB) com certificado gerenciado pelo **AWS Certificate Manager (ACM)**.
   - Listener HTTP (porta 80) configurado exclusivamente com redirecionamento permanente `301` para HTTPS (porta 443).
-  - Endurecimento no Django em produção: `SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")`, `SECURE_SSL_REDIRECT = True`, `SESSION_COOKIE_SECURE = True`, `CSRF_COOKIE_SECURE = True` e `SECURE_HSTS_SECONDS = 31536000`.
+  - **Endurecimento no Django (implementado em [`config/settings.py`](config/settings.py) e coberto por [`config/tests/test_https_settings.py`](config/tests/test_https_settings.py))**, controlado por variáveis de ambiente: em produção, `USE_X_FORWARDED_PROTO=True` (ativa `SECURE_PROXY_SSL_HEADER`), `SECURE_SSL_REDIRECT=True` e `SECURE_HSTS_SECONDS=31536000`. `SESSION_COOKIE_SECURE` e `CSRF_COOKIE_SECURE` já ficam ligados sempre que `DEBUG=False`, e `X_FRAME_OPTIONS=DENY` e `nosniff` estão sempre ativos.
+  - O `/health` fica isento do redirect (`SECURE_REDIRECT_EXEMPT`) porque o `HEALTHCHECK` do Docker e o health check do ALB chegam por HTTP interno; um teste automatizado garante esse comportamento.
 - [x] **Princípio do menor privilégio e IAM**:
   - **Container**: processo roda como usuário de sistema não-root (`appuser`, `/usr/sbin/nologin`).
   - **CI/CD**: `permissions: contents: read` no workflow; integração futura com AWS via **OIDC** (tokens temporários STS, eliminando `AWS_ACCESS_KEY_ID` estáticas).
-  - **IAM na AWS (arquitetado)**: separação entre *ECS Task Execution Role* (apenas `ecr:GetDownloadUrlForLayer`, `secretsmanager:GetSecretValue` restrito ao ARN específico do app e `logs:PutLogEvents`) e *ECS Task Role* (zero permissões administrativas).
+  - **IAM na AWS (arquitetado)**: separação entre *ECS Task Execution Role* (apenas `ecr:GetAuthorizationToken`, `ecr:BatchGetImage` e `ecr:GetDownloadUrlForLayer` no repositório da aplicação, `secretsmanager:GetSecretValue` restrito ao ARN específico do app e `logs:CreateLogStream`/`logs:PutLogEvents` no log group da aplicação) e *ECS Task Role* (zero permissões administrativas).
   - **Isolamento de rede (VPC)**: ALB em subnets públicas (apenas 80/443 abertos); containers ECS em subnets privadas (porta 8000 aceitando tráfego **apenas** do Security Group do ALB); banco RDS em subnets isoladas sem IP público (porta 5432 aceitando tráfego **apenas** do Security Group do ECS).
 - [x] **Segurança de dependências e imagem**: `pip-audit` (CVEs Python) + `Trivy` (CVEs de SO e libs bloqueando `CRITICAL`/`HIGH` antes do push) + imagem base `slim` em multi-stage com `apt-get upgrade -y` e remoção de `pip`/`ensurepip` em runtime (zero exceções em `.trivyignore`).
 - [x] **Segurança da API**: autenticação JWT (HS256, expiração curta de 60 min), senhas com hashing seguro do Django, RBAC explícito (`employee` vs `admin`), isolamento de dados por usuário e proteção contra Host Header Injection (`ALLOWED_HOSTS`).
@@ -351,6 +356,7 @@ flowchart LR
 4. **Atualização da Task Definition e Service (Blue/Green com CodeDeploy)**:
    - Nova revisão da Task Definition referencia explicitamente a imagem `sistema-ponto:<SHA>`.
    - Novas tasks sobem no Target Group **Green**; o ALB valida o endpoint `GET /health`.
+   - Atenção ao `ALLOWED_HOSTS`: o health check do ALB envia o IP privado da task no header `Host`, o que geraria `400 DisallowedHost`. A task adiciona o próprio IP (obtido do *ECS Task Metadata Endpoint*) ao `ALLOWED_HOSTS` na inicialização, ou o health check é configurado com o header `Host` do domínio da aplicação.
    - Com as tasks saudáveis, o tráfego de produção é chaveado do ambiente **Blue** para o **Green** (ou de forma canário: 10% → 50% → 100%).
 5. **Observabilidade pós-deploy**: CloudWatch monitora erros HTTP 5xx, latência p95, uso de CPU/memória e saúde do Target Group, disparando alertas no **AWS SNS / Slack** em caso de anomalia.
 
@@ -393,8 +399,10 @@ Caso um bug funcional seja detectado após o encerramento do ambiente Blue, a re
 - **Em ambiente Docker / Compose:**
   ```bash
   # Substituir a tag pela imagem estável anterior e recriar o container
+  # O docker-compose.yml referencia ${DOCKERHUB_USERNAME}/sistema-ponto:${IMAGE_TAG}
+  export DOCKERHUB_USERNAME="<dockerhub-username>"
   IMAGE_TAG="<SHA_ANTERIOR_ESTAVEL>" docker compose pull api
-  IMAGE_TAG="<SHA_ANTERIOR_ESTAVEL>" docker compose up -d --no-deps api
+  IMAGE_TAG="<SHA_ANTERIOR_ESTAVEL>" docker compose up -d --no-build --no-deps api
   curl -fsS http://localhost:8000/health
   ```
 - **Sincronização com o Git**: após restabelecer o serviço, abrir PR com `git revert <SHA_COM_PROBLEMA>` na `main` para manter o código-fonte alinhado ao ambiente de produção e documentar o incidente em um *post-mortem* sem culpabilização (*blameless post-mortem*).
@@ -416,7 +424,7 @@ Para que o rollback da aplicação nunca quebre por incompatibilidade de schema:
    - **Solução**: implementado o helper `load_dotenv_file()` em [`config/settings.py`](config/settings.py) usando `os.environ.setdefault()`, carregando o `.env` local **sem jamais sobrescrever** variáveis já injetadas pelo Docker ou pelo GitHub Actions, com testes automatizados em [`config/tests/test_settings.py`](config/tests/test_settings.py).
 2. **Aviso `InsecureKeyLengthWarning` do PyJWT (RFC 7518)**
    - **Problema**: chaves `SECRET_KEY` curtas (< 32 bytes) utilizadas em testes emitiam alertas `InsecureKeyLengthWarning` na assinatura JWT com HS256.
-   - **Solução**: padronizada e documentada a geração de chaves com `secrets.token_urlsafe(48)` tanto para o `.env` local quanto para o secret `TEST_SECRET_KEY` no GitHub Actions.
+   - **Solução**: padronizada e documentada a geração de chaves com `secrets.token_urlsafe(48)` para o `.env` local; no GitHub Actions a chave de teste passou a ser gerada a cada execução (ver item 6).
 3. **Permissão de escrita do SQLite com usuário não-root no container**
    - **Problema**: ao rodar o Gunicorn como `appuser`, a montagem de volume em diretório pertencente a `root` causa erro `attempt to write a readonly database`.
    - **Solução**: criação explícita de `/app/data` com `chown appuser:appuser /app/data` no [`Dockerfile`](Dockerfile) antes da diretiva `USER appuser`, garantindo herança correta de permissões pelo volume nomeado.
@@ -426,6 +434,20 @@ Para que o rollback da aplicação nunca quebre por incompatibilidade de schema:
 5. **Bloqueio do Trivy por 16 CVEs `HIGH` na imagem Docker** *(commit `b5116bb`)*
    - **Problema**: no primeiro push do pipeline na `main` (`a365b52`), o Trivy bloqueou o build/push reportando 11 CVEs `HIGH` em pacotes do SO base (`debian 13.8`: `glibc`, `openssl`, `libzstd1`, `shadow-utils`) e 5 CVEs `HIGH` em pacotes Python (`msgpack`, `setuptools`, `urllib3`) originados do `pip` e `ensurepip` presentes no `/opt/venv` e em `/usr/local` (nenhum deles utilizado pela API em runtime).
    - **Solução**: em vez de mascarar os alertas com `.trivyignore`, aplicamos *hardening* diretamente no [`Dockerfile`](Dockerfile) — atualizando os pacotes do SO com `apt-get update && apt-get upgrade -y` (e removendo `/var/lib/apt/lists/*`) no stage final e removendo `pip` e `ensurepip` tanto de `/opt/venv` quanto de `/usr/local`. O pipeline passou no scan do Trivy sem exceções e publicou a imagem imutável no Docker Hub.
+6. **Revisão de consistência entre README, código e pipeline**
+   - **Problema**: uma revisão final contra os critérios do desafio encontrou divergências entre o que o README afirmava e o que o código fazia:
+     - os ajustes de HTTPS do Django (`SECURE_SSL_REDIRECT`, HSTS, cookies seguros) estavam documentados, mas não estavam no `settings.py`;
+     - o `.dockerignore` não bloqueava variantes `.env.*`;
+     - o rollback via Compose usava `IMAGE_TAG`, mas o `docker-compose.yml` não tinha `image:`;
+     - o `ruff` (ferramenta de lint) era instalado na imagem de produção;
+     - valores não sensíveis (`DEBUG`, `ALLOWED_HOSTS`, `SQLITE_PATH`) estavam guardados como GitHub Secrets, o que quebraria os testes em PRs de forks.
+   - **Solução**:
+     - HTTPS configurável por ambiente com 6 novos testes;
+     - `.env.*` no `.dockerignore`;
+     - `image:` parametrizada por `DOCKERHUB_USERNAME`/`IMAGE_TAG` no Compose;
+     - separação em `requirements-dev.txt`;
+     - configuração não sensível versionada no workflow e `SECRET_KEY` efêmera por execução.
+   - **Lição**: documentação de segurança precisa ser verificável no código ou em testes; um checklist que promete mais do que entrega é um risco por si só.
 
 ### 10.2 Decisões técnicas tomadas
 
@@ -437,6 +459,9 @@ Para que o rollback da aplicação nunca quebre por incompatibilidade de schema:
 | Versionamento de imagem | Tag `github.sha` (imutável) | Tag `:latest` | Rastreabilidade exata do commit e rollback determinístico |
 | Scan de segurança no CI | `Trivy` **antes** do `docker push` | Escanear apenas após publicar | Impede que imagens com vulnerabilidades `CRITICAL`/`HIGH` cheguem ao registry |
 | Hardening da imagem final | `apt-get upgrade -y` + remoção de `pip`/`ensurepip` | Silenciar CVEs com `.trivyignore` | Elimina vulnerabilidades na causa raiz e reduz a superfície de ataque em runtime, sem exceções no Trivy |
+| HTTPS no Django | Flags por ambiente (`SECURE_SSL_REDIRECT`, HSTS, `USE_X_FORWARDED_PROTO`) | Valores fixos no `settings.py` | O mesmo artefato roda em HTTP local e atrás do ALB com TLS em produção (12-Factor); `/health` isento para as sondas internas |
+| Secrets no CI | Só sigilos em `secrets.*`; `SECRET_KEY` de teste efêmera | Guardar toda a configuração de teste como secret | Menos segredos para gerenciar e rotacionar, configuração auditável e testes funcionando em PRs de forks |
+| Dependências | `requirements.txt` (runtime) + `requirements-dev.txt` (Ruff) | Arquivo único | Imagem menor, com menos pacotes para escanear e atualizar |
 | Endpoint `/health` | 0 queries ao banco (`assertNumQueries(0)`) | Consultar banco no `/health` | Separa liveness da aplicação de indisponibilidade transitória de banco, evitando restart storms |
 
 ### 10.3 Melhorias futuras propostas
@@ -459,5 +484,6 @@ Em conformidade com a política de uso transparente e auditável de IA deste des
   - *Configuração e segurança*: sugestões iniciais não garantiam falha explícita na ausência de `SECRET_KEY` ou tendiam a sobrescrever variáveis de ambiente com o `.env`. O código foi refatorado para `DEBUG=False` por padrão, `os.environ.setdefault()` no carregamento do `.env` e cobertura por testes automatizados em [`config/tests/test_settings.py`](config/tests/test_settings.py).
   - *Containerização*: templates genéricos sugeriam `curl` no `HEALTHCHECK` ou omitiam ownership prévio do diretório de dados para o usuário não-root. Refatoramos para usar Python nativo (`urllib.request`), criar `/app/data` com `chown appuser:appuser` antes de `USER appuser` e usar `ENTRYPOINT` em forma exec com `exec gunicorn`.
   - *CI/CD*: fluxos iniciais costumavam publicar tag `:latest` e omitir escopo restrito do `GITHUB_TOKEN`. Refatoramos para `permissions: contents: read`, `Gitleaks` com `fetch-depth: 0`, `pip-audit`, `Trivy` bloqueando `CRITICAL`/`HIGH` antes do push e publicação somente na `main` com tag imutável (`github.sha`).
+- **Revisão assistida por IA**: na reta final, a IA foi usada como revisora do repositório contra os critérios do desafio. Ela encontrou trechos em que este README descrevia controles não implementados (ver [10.1, item 6](#101-erros-encontrados-e-soluções-aplicadas)). Cada achado foi conferido no código antes de ser corrigido, com testes automatizados, `ruff` e a suíte completa executados antes do commit.
 - **Privacidade e LGPD**: nenhum dado pessoal real, secret, token ou credencial foi compartilhado em prompts; todos os exemplos e testes utilizam dados fictícios e placeholders.
 - [`AGENTS.md`](AGENTS.md) — Convenções arquiteturais, stack e regras do MVP.

@@ -1,5 +1,6 @@
-# Variáveis de ambiente
+# Variáveis de ambiente (qualquer variante: .env.prod, .env.local...)
 .env
+.env.*
 
 # Ambiente virtual local
 .venv
@@ -18,6 +19,14 @@ db.sqlite3
 .ruff_cache
 __pycache__
 *.pyc
+
+# IDE / SO
+.vscode
+.idea
+.DS_Store
+
+# Dependências apenas de desenvolvimento/CI
+requirements-dev.txt
 
 # Arquivos de build
 Dockerfile

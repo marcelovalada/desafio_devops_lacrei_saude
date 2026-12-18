@@ -1,0 +1,3 @@
+# Dependências de desenvolvimento e CI (não entram na imagem de produção)
+-r requirements.txt
+ruff>=0.8,<1.0
