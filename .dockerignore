@@ -1,0 +1,31 @@
+# Variáveis de ambiente
+.env
+
+# Ambiente virtual local
+.venv
+venv
+
+# Banco local e artefatos gerados
+db.sqlite3
+*.sqlite3
+
+# Diretório de infraestrutura (docker, compose, CI etc.)
+infra/
+
+# Controle de versão e caches
+.git
+.gitignore
+.ruff_cache
+__pycache__
+*.pyc
+
+# Arquivos de build
+Dockerfile
+docker-compose.yml
+.dockerignore
+
+# Documentação e meta-arquivos do projeto
+AGENTS.md
+PRD.md
+prompt_prd.txt
+.env.example
