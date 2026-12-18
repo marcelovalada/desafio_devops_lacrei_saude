@@ -18,13 +18,24 @@ ENV PATH="/opt/venv/bin:$PATH"
 # Install dependencies
 COPY requirements.txt .
 
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    && rm -rf /opt/venv/lib/python*/site-packages/pip* /opt/venv/bin/pip*
 
 
 # ==========================================
 # Stage 2: Production
 # ==========================================
 FROM python:3.13-slim
+
+# Atualiza pacotes do SO para fechar CVEs da imagem base
+# (glibc, openssl, zstd, shadow-utils) e remove pip/ensurepip
+# desnecessários em runtime (hardening da imagem de produção).
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/* \
+        /usr/local/lib/python*/site-packages/pip* \
+        /usr/local/lib/python*/ensurepip \
+        /usr/local/bin/pip*
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
