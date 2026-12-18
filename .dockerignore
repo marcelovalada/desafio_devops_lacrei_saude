@@ -10,7 +10,7 @@ db.sqlite3
 *.sqlite3
 
 # Diretório de infraestrutura (docker, compose, CI etc.)
-infra/
+.github/
 
 # Controle de versão e caches
 .git
@@ -25,7 +25,6 @@ docker-compose.yml
 .dockerignore
 
 # Documentação e meta-arquivos do projeto
-AGENTS.md
-PRD.md
+*.md
 prompt_prd.txt
 .env.example
